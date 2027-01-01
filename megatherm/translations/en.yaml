@@ -1,0 +1,17 @@
+configuration:
+  units:
+    name: Room units
+    description: >-
+      The room units to listen to. Units that are not listed appear in the log once a day,
+      with their ID, temperature and setpoint.
+    fields:
+      id:
+        name: ID
+        description: Exactly six characters, 0-9 and a-f, as shown in the log. No spaces
+      name:
+        name: Name
+        description: Usually the name of the room
+  log_level:
+    name: Log level
+    description: >-
+      Choose debug to log every reading. Turn it off again afterwards, because the log is saved on the disk.

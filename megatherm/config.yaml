@@ -1,0 +1,21 @@
+name: Megatherm floor heating
+version: "0.1.0"
+slug: megatherm
+description: Hear the wireless room units of a Megatherm floor heating system with a USB radio stick
+url: https://github.com/martinosk/ha-app-megatherm
+image: ghcr.io/martinosk/ha-app-megatherm
+arch:
+  - aarch64
+  - amd64
+boot: auto
+usb: true
+# Nothing is written to the disk, which is often a memory card
+tmpfs: true
+options:
+  units: []
+  log_level: info
+schema:
+  units:
+    - id: match(^[0-9a-fA-F]{6}$)
+      name: str(1,)
+  log_level: list(info|debug)

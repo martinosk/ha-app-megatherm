@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+.venv/
+
+# Recordings from tools/radio.py
+tools/captures/

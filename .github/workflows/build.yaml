@@ -1,0 +1,108 @@
+name: Test and publish
+
+on:
+  push:
+    branches: [main, release]
+  pull_request:
+
+permissions:
+  contents: read
+
+# One at a time, so that two runs cannot publish the same version
+concurrency:
+  group: ${{ github.workflow }}
+
+env:
+  IMAGE: ghcr.io/martinosk/ha-app-megatherm
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      new: ${{ steps.version.outputs.new }}
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: version
+        run: |
+          version=$(sed -n 's/^version: "\(.*\)"$/\1/p' megatherm/config.yaml)
+          test -n "$version"
+          grep -q "^## $version\$" megatherm/CHANGELOG.md
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if docker manifest inspect "$IMAGE:$version" > /dev/null 2> error; then new=false
+          elif grep -qiE "manifest unknown|name unknown|not found|denied" error; then new=true
+          else cat error; exit 1; fi
+          echo "new=$new" >> "$GITHUB_OUTPUT"
+
+  image:
+    needs: version
+    strategy:
+      matrix:
+        include:
+          - {arch: amd64, os: ubuntu-24.04}
+          - {arch: aarch64, os: ubuntu-24.04-arm}
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      packages: write
+    env:
+      TAG: ${{ needs.version.outputs.version }}-${{ matrix.arch }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build
+        run: >
+          docker build megatherm --tag "$IMAGE:$TAG"
+          --build-arg "BUILD_VERSION=$VERSION"
+          --label "io.hass.type=app" --label "io.hass.arch=${{ matrix.arch }}" --label "io.hass.version=$VERSION"
+          --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}"
+      - name: Test inside the image, with a disk that cannot be written to
+        run: >
+          docker run --rm --init --read-only --tmpfs /tmp --volume "$PWD:/repo:ro" --workdir /repo "$IMAGE:$TAG"
+          python3 -m unittest discover -t . tests
+      - name: Start the app without a stick, and stop it
+        run: |
+          echo '{"units": [{"id": "0A0001", "name": "Kitchen"}], "log_level": "info"}' > /tmp/options.json
+          docker run --detach --init --read-only --name app --volume /tmp/options.json:/data/options.json:ro "$IMAGE:$TAG"
+          sleep 8
+          docker stop --time 10 app
+          docker logs app 2>&1 | tee log
+          grep -q "Started version $VERSION. Units on the Configuration page: 1" log
+          grep -q "no stick found" log
+          grep -q "Stopped" log
+          test "$(docker inspect --format '{{.State.ExitCode}}' app)" = 0
+      - if: github.event_name == 'push' && needs.version.outputs.new == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - if: github.event_name == 'push' && needs.version.outputs.new == 'true'
+        run: docker push "$IMAGE:$TAG"
+
+  publish:
+    needs: [version, image]
+    if: github.event_name == 'push' && needs.version.outputs.new == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Combine both images under one version
+        run: >
+          docker buildx imagetools create --tag "$IMAGE:$VERSION" --tag "$IMAGE:latest"
+          "$IMAGE:$VERSION-amd64" "$IMAGE:$VERSION-aarch64"
